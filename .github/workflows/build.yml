@@ -1,0 +1,46 @@
+name: Build WiiBrowser27
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build WiiBrowser27 DOL
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/extremscorner/libogc2:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch stb_image.h (single-header JPEG decoder)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o source/stb_image.h
+          ls -lh source/stb_image.h
+
+      - name: Compile boot.dol
+        run: |
+          make -j1
+          ls -lh boot.dol
+
+      - name: Package WiiBrowser27.zip
+        run: |
+          mkdir -p pkg/apps/wiibrowser27
+          cp boot.dol pkg/apps/wiibrowser27/boot.dol
+          cp hbc/icon.png pkg/apps/wiibrowser27/icon.png
+          cp hbc/meta.xml pkg/apps/wiibrowser27/meta.xml
+          cp server/server.cfg.example pkg/apps/wiibrowser27/server.cfg
+          cd pkg
+          zip -r9 ../WiiBrowser27.zip apps/
+          cd ..
+          ls -lh WiiBrowser27.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiiBrowser27
+          path: WiiBrowser27.zip
