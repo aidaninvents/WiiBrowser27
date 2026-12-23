@@ -218,7 +218,7 @@ static void render_screen(void) {
         stroke_rect(64, 98, 512, 280, 3, 0, 174, 239);
 
         draw_ttf(106, 124, 36.0f, "WiiBrowser27", 440, 0, 162, 228);
-        draw_ttf(108, 168, 15.0f, "v0.2.2  -  Wii Internet Channel Style", 420, 100, 116, 139);
+        draw_ttf(108, 168, 15.0f, "v0.2.3  -  Wii Internet Channel Style", 420, 100, 116, 139);
 
         /* Outlined status box */
         fill_rect(104, 204, 432, 44, 248, 250, 252);
@@ -418,8 +418,9 @@ static bool http_fetch_frame(const char *path) {
     int cw = (w < SCREEN_W) ? w : SCREEN_W;
     int ch = (h < VIEW_H) ? h : VIEW_H;
     memset(page_rgb, 240, sizeof(page_rgb));
+    /* stbi_load_from_memory outputs bottom-up rows on big-endian Wii; flip Y so pages render upright */
     for (int y = 0; y < ch; y++) {
-        memcpy(page_rgb + y * SCREEN_W * 3, pix + y * w * 3, (size_t)cw * 3);
+        memcpy(page_rgb + y * SCREEN_W * 3, pix + (ch - 1 - y) * w * 3, (size_t)cw * 3);
     }
     stbi_image_free(pix);
     has_page = true;
