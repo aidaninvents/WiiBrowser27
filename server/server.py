@@ -19,9 +19,9 @@ from playwright.sync_api import sync_playwright
 
 VIEW_W = int(os.environ.get("VIEW_W", "640"))
 VIEW_H = int(os.environ.get("VIEW_H", "436"))
-HOME_URL = os.environ.get("HOME_URL", "https://lite.duckduckgo.com/lite/")
-DEFAULT_JPEG_Q = int(os.environ.get("JPEG_Q", "70"))
 PORT = int(os.environ.get("PORT", "8090"))
+HOME_URL = os.environ.get("HOME_URL", f"http://127.0.0.1:{PORT}/home")
+DEFAULT_JPEG_Q = int(os.environ.get("JPEG_Q", "70"))
 
 app = Flask(__name__)
 
@@ -104,7 +104,7 @@ def normalize_url(raw: str) -> str:
         return s
     if " " in s or "." not in s:
         q = urllib.parse.quote_plus(s)
-        return f"https://duckduckgo.com/?q={q}"
+        return f"https://www.google.com/search?q={q}"
     return f"https://{s}"
 
 
@@ -127,6 +127,50 @@ def jpeg_response(data: bytes, page_url: str = "") -> Response:
     return resp
 
 
+@app.route("/home")
+def home_page():
+    html = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>WiiBrowser27 Start</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0f172a; color:#f8fafc; display:flex; flex-direction:column; align-items:center; justify-content:center; height:436px; }
+    h1 { margin:0 0 6px 0; font-size:34px; color:#38bdf8; }
+    p { margin:0 0 22px 0; font-size:14px; color:#94a3b8; }
+    form { display:flex; gap:8px; width:520px; margin-bottom:26px; }
+    input { flex:1; padding:12px 14px; border-radius:10px; border:1px solid #334155; background:#1e293b; color:#fff; font-size:15px; }
+    button { padding:12px 20px; border-radius:10px; border:0; background:#0284c7; color:#fff; font-weight:700; font-size:15px; cursor:pointer; }
+    .links { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; width:560px; }
+    a { text-decoration:none; padding:10px 14px; border-radius:10px; background:#1e293b; border:1px solid #334155; color:#e2e8f0; font-size:13px; font-weight:600; }
+  </style>
+</head>
+<body>
+  <h1>WiiBrowser27</h1>
+  <p>Modern Web on Nintendo Wii</p>
+  <form action="/search" method="get">
+    <input name="q" placeholder="Search the web or enter a URL..." autofocus>
+    <button type="submit">Go</button>
+  </form>
+  <div class="links">
+    <a href="https://en.wikipedia.org/wiki/Main_Page">Wikipedia</a>
+    <a href="https://wiibrew.org/wiki/Main_Page">WiiBrew</a>
+    <a href="https://news.ycombinator.com">Hacker News</a>
+    <a href="https://example.com">Example.com</a>
+    <a href="https://www.google.com">Google</a>
+  </div>
+</body>
+</html>"""
+    return Response(html, mimetype="text/html")
+
+
+@app.route("/search")
+def search_redirect():
+    q = (request.args.get("q") or "").strip()
+    target = normalize_url(q)
+    return Response(status=302, headers={"Location": target})
+
+
 @app.route("/health")
 def health():
     if worker.error:
@@ -145,7 +189,15 @@ def status():
 @app.route("/frame")
 def frame():
     q = request.args.get("q", DEFAULT_JPEG_Q, type=int)
-    data, url = worker.call(lambda p: (capture_jpeg(p, q), p.url))
+    def _do(p):
+        if not p.url or p.url.startswith(("about:blank", "chrome-error:")):
+            try:
+                p.goto(HOME_URL, wait_until="domcontentloaded", timeout=15000)
+                time.sleep(0.15)
+            except Exception:
+                pass
+        return capture_jpeg(p, q), p.url
+    data, url = worker.call(_do)
     return jpeg_response(data, url)
 
 
