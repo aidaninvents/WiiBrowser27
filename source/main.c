@@ -32,6 +32,7 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#include "wii_cursor.h"
 
 extern const u8 font_ttf[];
 extern const u8 font_ttf_end[];
@@ -68,6 +69,8 @@ static bool dirty_frame = true;
 
 static int ptr_x = SCREEN_W / 2;
 static int ptr_y = SCREEN_H / 2;
+static bool flip_v = false;
+static bool flip_h = false;
 
 static void fill_rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
     if (x < 0) { w += x; x = 0; }
@@ -149,21 +152,34 @@ static void draw_ttf(int x, int y, float px_h, const char *s, int max_w, uint8_t
 static void draw_wii_btn(int x, int y, int w, int h, const char *label, bool hover, bool accent) {
     if (accent) {
         fill_vgrad(x, y, w, h, hover ? 72 : 34, hover ? 205 : 184, hover ? 255 : 242, 0, 148, 218);
-        stroke_rect(x, y, w, h, 2, hover ? 255 : 0, hover ? 255 : 122, hover ? 255 : 184);
+        stroke_rect(x, y, w, h, 2, hover ? 255 : 0, hover ? 255 : 96, hover ? 255 : 164);
         draw_ttf(x + (w / 2) - 6, y + 6, 18.0f, label, w - 8, 255, 255, 255);
     } else {
         fill_vgrad(x, y, w, h, 252, 254, 255, hover ? 204 : 220, hover ? 236 : 228, hover ? 252 : 238);
-        stroke_rect(x, y, w, h, hover ? 2 : 1, hover ? 0 : 168, hover ? 174 : 182, hover ? 239 : 198);
-        draw_ttf(x + (w / 2) - 6, y + 6, 18.0f, label, w - 8, 45, 58, 74);
+        stroke_rect(x, y, w, h, 2, hover ? 0 : 88, hover ? 174 : 108, hover ? 239 : 132);
+        draw_ttf(x + (w / 2) - 6, y + 6, 18.0f, label, w - 8, 28, 38, 52);
     }
 }
 
 static void draw_cursor(int x, int y) {
-    /* Soft Wii-style aqua pointer with drop shadow */
-    fill_rect(x + 1, y + 1, 14, 14, 90, 108, 128);
-    fill_rect(x - 1, y - 1, 14, 14, 0, 174, 239);
-    fill_rect(x + 1, y + 1, 10, 10, 255, 255, 255);
-    fill_rect(x + 3, y + 3, 6, 6, 56, 189, 248);
+    /* Draw real Wii pointer hand (alpha-blended, hotspot near top-left fingertip) */
+    int ox = x - 18;
+    int oy = y - 10;
+    for (int row = 0; row < WII_CURSOR_H; row++) {
+        int py = oy + row;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int col = 0; col < WII_CURSOR_W; col++) {
+            int px = ox + col;
+            if (px < 0 || px >= SCREEN_W) continue;
+            const uint8_t *s = WII_CURSOR_RGBA + (row * WII_CURSOR_W + col) * 4;
+            uint8_t a = s[3];
+            if (a == 0) continue;
+            uint8_t *d = canvas + (py * SCREEN_W + px) * 3;
+            d[0] = (uint8_t)((s[0] * a + d[0] * (255 - a)) / 255);
+            d[1] = (uint8_t)((s[1] * a + d[1] * (255 - a)) / 255);
+            d[2] = (uint8_t)((s[2] * a + d[2] * (255 - a)) / 255);
+        }
+    }
 }
 
 static void render_screen(void) {
@@ -181,14 +197,14 @@ static void render_screen(void) {
     draw_wii_btn(50,  6, 38, 30, ">", h_fwd,  false);
     draw_wii_btn(92,  6, 38, 30, "R", h_rel,  false);
 
-    /* Rounded white Wii address bar */
+    /* Outlined white Wii address bar */
     fill_rect(136, 6, 446, 30, 255, 255, 255);
     if (url_mode) {
         stroke_rect(136, 6, 446, 30, 2, 0, 174, 239);
         draw_ttf(146, 12, 16.0f, input_buf, 426, 20, 32, 48);
     } else {
-        stroke_rect(136, 6, 446, 30, h_url ? 2 : 1, h_url ? 0 : 168, h_url ? 174 : 182, h_url ? 239 : 198);
-        draw_ttf(146, 12, 16.0f, current_url, 426, 52, 68, 86);
+        stroke_rect(136, 6, 446, 30, 2, h_url ? 0 : 88, h_url ? 174 : 108, h_url ? 239 : 132);
+        draw_ttf(146, 12, 16.0f, current_url, 426, 32, 44, 60);
     }
 
     draw_wii_btn(588, 6, 44, 30, "H", h_home, true);
@@ -196,29 +212,43 @@ static void render_screen(void) {
     if (has_page) {
         memcpy(canvas + BAR_H * SCREEN_W * 3, page_rgb, SCREEN_W * VIEW_H * 3);
     } else {
-        /* Clean Wii Menu light gradient backdrop */
+        /* Clean Wii Menu light gradient backdrop with outlined info cards */
         fill_vgrad(0, BAR_H, SCREEN_W, VIEW_H, 240, 244, 249, 214, 224, 236);
-        fill_rect(70, 108, 500, 260, 255, 255, 255);
-        stroke_rect(70, 108, 500, 260, 3, 0, 174, 239);
+        fill_rect(64, 98, 512, 280, 255, 255, 255);
+        stroke_rect(64, 98, 512, 280, 3, 0, 174, 239);
 
-        draw_ttf(110, 140, 36.0f, "WiiBrowser27", 440, 0, 162, 228);
-        draw_ttf(112, 184, 16.0f, "v0.2.1  -  Wii Internet Channel Style", 420, 100, 116, 139);
-        draw_ttf(112, 228, 22.0f, status_msg, 420, 30, 41, 59);
+        draw_ttf(106, 124, 36.0f, "WiiBrowser27", 440, 0, 162, 228);
+        draw_ttf(108, 168, 15.0f, "v0.2.2  -  Wii Internet Channel Style", 420, 100, 116, 139);
+
+        /* Outlined status box */
+        fill_rect(104, 204, 432, 44, 248, 250, 252);
+        stroke_rect(104, 204, 432, 44, 2, 100, 116, 139);
+        draw_ttf(118, 215, 20.0f, status_msg, 404, 30, 41, 59);
+
+        /* Outlined server box */
+        fill_rect(104, 260, 432, 36, 248, 250, 252);
+        stroke_rect(104, 260, 432, 36, 2, 148, 163, 184);
         char sline[160];
         snprintf(sline, sizeof(sline), "Server: %s:%d", server_host, server_port);
-        draw_ttf(112, 272, 16.0f, sline, 420, 71, 85, 105);
-        draw_ttf(112, 306, 15.0f, "Point & [A] to click  -  D-Pad Up/Down to scroll  -  [HOME] exit", 420, 100, 116, 139);
+        draw_ttf(118, 270, 16.0f, sline, 404, 51, 65, 85);
+
+        draw_ttf(108, 314, 14.0f, "Point & [A]: Click   D-Pad: Scroll   [-]: Flip V   [1]: Flip H   [HOME]: Exit", 440, 71, 85, 105);
     }
 
     draw_cursor(ptr_x, ptr_y);
 
     uint32_t *fb = xfb[fb_idx];
     for (int y = 0; y < SCREEN_H; y++) {
+        int sy = flip_v ? (SCREEN_H - 1 - y) : y;
         uint32_t *dst = fb + y * (SCREEN_W / 2);
-        const uint8_t *src = canvas + y * SCREEN_W * 3;
+        const uint8_t *row = canvas + sy * SCREEN_W * 3;
         for (int x = 0; x < SCREEN_W; x += 2) {
-            int r1 = src[0], g1 = src[1], b1 = src[2];
-            int r2 = src[3], g2 = src[4], b2 = src[5];
+            int sx1 = flip_h ? (SCREEN_W - 1 - x) : x;
+            int sx2 = flip_h ? (SCREEN_W - 2 - x) : (x + 1);
+            const uint8_t *p1 = row + sx1 * 3;
+            const uint8_t *p2 = row + sx2 * 3;
+            int r1 = p1[0], g1 = p1[1], b1 = p1[2];
+            int r2 = p2[0], g2 = p2[1], b2 = p2[2];
             int y1 = (299 * r1 + 587 * g1 + 114 * b1) / 1000;
             int y2 = (299 * r2 + 587 * g2 + 114 * b2) / 1000;
             int r = (r1 + r2) >> 1, g = (g1 + g2) >> 1, b = (b1 + b2) >> 1;
@@ -229,7 +259,6 @@ static void render_screen(void) {
             if (cb < 16) cb = 16; else if (cb > 240) cb = 240;
             if (cr < 16) cr = 16; else if (cr > 240) cr = 240;
             dst[x / 2] = ((uint32_t)y1 << 24) | ((uint32_t)cb << 16) | ((uint32_t)y2 << 8) | (uint32_t)cr;
-            src += 6;
         }
     }
 
@@ -479,6 +508,14 @@ int main(int argc, char **argv) {
         if ((wdown & WPAD_BUTTON_PLUS) || (gdown & PAD_BUTTON_Y)) {
             url_mode = !url_mode;
             if (url_mode) strncpy(input_buf, current_url, sizeof(input_buf) - 1);
+            dirty_frame = true;
+        }
+        if (wdown & WPAD_BUTTON_MINUS) {
+            flip_v = !flip_v;
+            dirty_frame = true;
+        }
+        if (wdown & WPAD_BUTTON_1) {
+            flip_h = !flip_h;
             dirty_frame = true;
         }
 
