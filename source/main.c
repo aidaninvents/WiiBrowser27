@@ -1,11 +1,12 @@
 /*
- * WiiBrowser27 v0.2.0
+ * WiiBrowser27 v0.2.1 (Wii Internet Channel Theme)
  * Proxy-rendered modern web browser for Nintendo Wii.
  *
+ * - Classic glossy Wii silver/white toolbar with signature Wii aqua highlights
+ * - Fixes Wii Remote IR clicking via WPAD_SetVRes(WPAD_CHAN_0, 640, 480)
+ * - Retry helper open_tcp_socket() for IOS socket error -6 (-ENXIO)
  * - Real anti-aliased TrueType font (RodinPro via stb_truetype.h)
- * - Raw IPv4 direct connect via inet_addr()
- * - Streams baseline JPEGs (640x436) from server/server.py (Playwright/Chromium)
- * - 44px toolbar + Wii Remote IR pointer + USB keyboard support
+ * - Built-in /home start page on server/server.py
  */
 
 #include <gccore.h>
@@ -59,7 +60,7 @@ static bool font_ok = false;
 
 static char server_host[128] = "192.168.1.11";
 static int  server_port = 8090;
-static char current_url[MAX_URL] = "https://lite.duckduckgo.com/lite/";
+static char current_url[MAX_URL] = "http://192.168.1.11:8090/home";
 static char input_buf[MAX_URL] = "";
 static char status_msg[96] = "Connecting...";
 static bool url_mode = false;
@@ -81,6 +82,18 @@ static void fill_rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t 
             p[0] = r; p[1] = g; p[2] = b;
             p += 3;
         }
+    }
+}
+
+static void fill_vgrad(int x, int y, int w, int h,
+                       uint8_t r1, uint8_t g1, uint8_t b1,
+                       uint8_t r2, uint8_t g2, uint8_t b2) {
+    if (h <= 1) { fill_rect(x, y, w, h, r1, g1, b1); return; }
+    for (int i = 0; i < h; i++) {
+        uint8_t r = (uint8_t)(r1 + ((int)(r2 - r1) * i) / (h - 1));
+        uint8_t g = (uint8_t)(g1 + ((int)(g2 - g1) * i) / (h - 1));
+        uint8_t b = (uint8_t)(b1 + ((int)(b2 - b1) * i) / (h - 1));
+        fill_rect(x, y + i, w, 1, r, g, b);
     }
 }
 
@@ -133,50 +146,68 @@ static void draw_ttf(int x, int y, float px_h, const char *s, int max_w, uint8_t
     }
 }
 
+static void draw_wii_btn(int x, int y, int w, int h, const char *label, bool hover, bool accent) {
+    if (accent) {
+        fill_vgrad(x, y, w, h, hover ? 72 : 34, hover ? 205 : 184, hover ? 255 : 242, 0, 148, 218);
+        stroke_rect(x, y, w, h, 2, hover ? 255 : 0, hover ? 255 : 122, hover ? 255 : 184);
+        draw_ttf(x + (w / 2) - 6, y + 6, 18.0f, label, w - 8, 255, 255, 255);
+    } else {
+        fill_vgrad(x, y, w, h, 252, 254, 255, hover ? 204 : 220, hover ? 236 : 228, hover ? 252 : 238);
+        stroke_rect(x, y, w, h, hover ? 2 : 1, hover ? 0 : 168, hover ? 174 : 182, hover ? 239 : 198);
+        draw_ttf(x + (w / 2) - 6, y + 6, 18.0f, label, w - 8, 45, 58, 74);
+    }
+}
+
 static void draw_cursor(int x, int y) {
-    fill_rect(x - 1, y - 1, 12, 12, 0, 0, 0);
-    fill_rect(x, y, 10, 10, 255, 255, 255);
-    fill_rect(x + 2, y + 2, 6, 6, 59, 130, 246);
+    /* Soft Wii-style aqua pointer with drop shadow */
+    fill_rect(x + 1, y + 1, 14, 14, 90, 108, 128);
+    fill_rect(x - 1, y - 1, 14, 14, 0, 174, 239);
+    fill_rect(x + 1, y + 1, 10, 10, 255, 255, 255);
+    fill_rect(x + 3, y + 3, 6, 6, 56, 189, 248);
 }
 
 static void render_screen(void) {
-    /* Top toolbar */
-    fill_rect(0, 0, SCREEN_W, BAR_H, 24, 24, 32);
-    fill_rect(0, BAR_H - 1, SCREEN_W, 1, 60, 64, 78);
+    /* Glossy classic Wii silver/white toolbar */
+    fill_vgrad(0, 0, SCREEN_W, BAR_H - 3, 244, 247, 251, 212, 222, 234);
+    fill_rect(0, BAR_H - 3, SCREEN_W, 3, 0, 174, 239);
 
-    fill_rect(8,   7, 36, 30, 44, 48, 60);
-    draw_ttf(20, 10, 22.0f, "<", 24, 240, 240, 245);
+    bool h_back = (ptr_y < BAR_H && ptr_x >= 8   && ptr_x <= 46);
+    bool h_fwd  = (ptr_y < BAR_H && ptr_x >= 50  && ptr_x <= 88);
+    bool h_rel  = (ptr_y < BAR_H && ptr_x >= 92  && ptr_x <= 130);
+    bool h_url  = (ptr_y < BAR_H && ptr_x >= 136 && ptr_x <= 582);
+    bool h_home = (ptr_y < BAR_H && ptr_x >= 588 && ptr_x <= 632);
 
-    fill_rect(48,  7, 36, 30, 44, 48, 60);
-    draw_ttf(60, 10, 22.0f, ">", 24, 240, 240, 245);
+    draw_wii_btn(8,   6, 38, 30, "<", h_back, false);
+    draw_wii_btn(50,  6, 38, 30, ">", h_fwd,  false);
+    draw_wii_btn(92,  6, 38, 30, "R", h_rel,  false);
 
-    fill_rect(88,  7, 36, 30, 44, 48, 60);
-    draw_ttf(100, 11, 20.0f, "R", 24, 240, 240, 245);
-
+    /* Rounded white Wii address bar */
+    fill_rect(136, 6, 446, 30, 255, 255, 255);
     if (url_mode) {
-        fill_rect(130, 7, 452, 30, 14, 20, 34);
-        stroke_rect(130, 7, 452, 30, 2, 59, 130, 246);
-        draw_ttf(140, 13, 17.0f, input_buf, 434, 255, 255, 255);
+        stroke_rect(136, 6, 446, 30, 2, 0, 174, 239);
+        draw_ttf(146, 12, 16.0f, input_buf, 426, 20, 32, 48);
     } else {
-        fill_rect(130, 7, 452, 30, 36, 38, 48);
-        draw_ttf(140, 13, 17.0f, current_url, 434, 210, 218, 230);
+        stroke_rect(136, 6, 446, 30, h_url ? 2 : 1, h_url ? 0 : 168, h_url ? 174 : 182, h_url ? 239 : 198);
+        draw_ttf(146, 12, 16.0f, current_url, 426, 52, 68, 86);
     }
 
-    fill_rect(588, 7, 44, 30, 59, 130, 246);
-    draw_ttf(603, 11, 20.0f, "H", 28, 255, 255, 255);
+    draw_wii_btn(588, 6, 44, 30, "H", h_home, true);
 
     if (has_page) {
         memcpy(canvas + BAR_H * SCREEN_W * 3, page_rgb, SCREEN_W * VIEW_H * 3);
     } else {
-        fill_rect(0, BAR_H, SCREEN_W, VIEW_H, 16, 18, 24);
-        draw_ttf(44, 110, 38.0f, "WiiBrowser27", 520, 59, 130, 246);
-        draw_ttf(46, 152, 16.0f, "v0.2.0  -  TrueType Edition", 400, 148, 163, 184);
-        draw_ttf(46, 196, 22.0f, status_msg, 520, 241, 245, 249);
+        /* Clean Wii Menu light gradient backdrop */
+        fill_vgrad(0, BAR_H, SCREEN_W, VIEW_H, 240, 244, 249, 214, 224, 236);
+        fill_rect(70, 108, 500, 260, 255, 255, 255);
+        stroke_rect(70, 108, 500, 260, 3, 0, 174, 239);
+
+        draw_ttf(110, 140, 36.0f, "WiiBrowser27", 440, 0, 162, 228);
+        draw_ttf(112, 184, 16.0f, "v0.2.1  -  Wii Internet Channel Style", 420, 100, 116, 139);
+        draw_ttf(112, 228, 22.0f, status_msg, 420, 30, 41, 59);
         char sline[160];
         snprintf(sline, sizeof(sline), "Server: %s:%d", server_host, server_port);
-        draw_ttf(46, 240, 17.0f, sline, 520, 150, 160, 180);
-        draw_ttf(46, 276, 16.0f, "Edit sd:/apps/wiibrowser27/server.cfg to change.", 520, 130, 140, 160);
-        draw_ttf(46, 308, 16.0f, "Press [+] for URL/Search, [A] to click, [HOME] to exit.", 520, 130, 140, 160);
+        draw_ttf(112, 272, 16.0f, sline, 420, 71, 85, 105);
+        draw_ttf(112, 306, 15.0f, "Point & [A] to click  -  D-Pad Up/Down to scroll  -  [HOME] exit", 420, 100, 116, 139);
     }
 
     draw_cursor(ptr_x, ptr_y);
@@ -259,6 +290,17 @@ static void url_encode(const char *src, char *dst, size_t dst_len) {
     dst[j] = '\0';
 }
 
+static int open_tcp_socket(void) {
+    int sock = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        sock = net_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+        if (sock >= 0) return sock;
+        if (attempt == 0) if_config(NULL, NULL, NULL, true, 10);
+        usleep(150000);
+    }
+    return sock;
+}
+
 static bool http_fetch_frame(const char *path) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -277,7 +319,7 @@ static bool http_fetch_frame(const char *path) {
         memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
     }
 
-    int sock = net_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    int sock = open_tcp_socket();
     if (sock < 0) {
         snprintf(status_msg, sizeof(status_msg), "Socket error %d", sock);
         return false;
@@ -320,6 +362,7 @@ static bool http_fetch_frame(const char *path) {
 
     *hdr_end = '\0';
     char *uh = strstr((char *)buf, "X-WiiBrowser-URL: ");
+    if (!uh) uh = strstr((char *)buf, "x-wiibrowser-url: ");
     if (uh) {
         uh += 18;
         char *eol = strstr(uh, "\r\n");
@@ -345,7 +388,7 @@ static bool http_fetch_frame(const char *path) {
 
     int cw = (w < SCREEN_W) ? w : SCREEN_W;
     int ch = (h < VIEW_H) ? h : VIEW_H;
-    memset(page_rgb, 16, sizeof(page_rgb));
+    memset(page_rgb, 240, sizeof(page_rgb));
     for (int y = 0; y < ch; y++) {
         memcpy(page_rgb + y * SCREEN_W * 3, pix + y * w * 3, (size_t)cw * 3);
     }
@@ -357,13 +400,13 @@ static bool http_fetch_frame(const char *path) {
 
 static void handle_click(int x, int y) {
     if (y < BAR_H) {
-        if (x >= 8 && x <= 44) {
+        if (x >= 8 && x <= 46) {
             http_fetch_frame("/back");
-        } else if (x >= 48 && x <= 84) {
+        } else if (x >= 50 && x <= 88) {
             http_fetch_frame("/forward");
-        } else if (x >= 88 && x <= 124) {
+        } else if (x >= 92 && x <= 130) {
             http_fetch_frame("/reload");
-        } else if (x >= 130 && x <= 582) {
+        } else if (x >= 136 && x <= 582) {
             url_mode = true;
             strncpy(input_buf, current_url, sizeof(input_buf) - 1);
             dirty_frame = true;
@@ -386,6 +429,7 @@ int main(int argc, char **argv) {
     VIDEO_Init();
     WPAD_Init();
     WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
+    WPAD_SetVRes(WPAD_CHAN_0, SCREEN_W, SCREEN_H);
     PAD_Init();
     KEYBOARD_Init(NULL);
     fatInitDefault();
@@ -407,7 +451,7 @@ int main(int argc, char **argv) {
     render_screen();
 
     if (if_config(NULL, NULL, NULL, true, 15) >= 0) {
-        strcpy(status_msg, "Loading home page...");
+        strcpy(status_msg, "Loading start page...");
         render_screen();
         http_fetch_frame("/frame");
     } else {
