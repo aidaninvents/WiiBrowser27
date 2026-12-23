@@ -1,10 +1,11 @@
 /*
- * WiiBrowser27 v0.1.0
+ * WiiBrowser27 v0.2.0
  * Proxy-rendered modern web browser for Nintendo Wii.
  *
- * Streams baseline JPEGs (640x436) from server/server.py (Playwright/Chromium)
- * and renders a 44px toolbar + Wii Remote IR cursor + USB keyboard support
- * directly into the Wii 640x480 XFB framebuffer.
+ * - Real anti-aliased TrueType font (RodinPro via stb_truetype.h)
+ * - Raw IPv4 direct connect via inet_addr()
+ * - Streams baseline JPEGs (640x436) from server/server.py (Playwright/Chromium)
+ * - 44px toolbar + Wii Remote IR pointer + USB keyboard support
  */
 
 #include <gccore.h>
@@ -28,6 +29,12 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+
+extern const u8 font_ttf[];
+extern const u8 font_ttf_end[];
+
 #define SCREEN_W    640
 #define SCREEN_H    480
 #define BAR_H       44
@@ -35,13 +42,20 @@
 #define MAX_JPEG    (768 * 1024)
 #define MAX_URL     256
 
+#ifndef INADDR_NONE
+#define INADDR_NONE ((u32)0xFFFFFFFFU)
+#endif
+
 static GXRModeObj *rmode = NULL;
 static uint32_t *xfb[2] = { NULL, NULL };
 static int fb_idx = 0;
 
-/* Backbuffer in RGB24 for fast toolbar + cursor compositing */
+static uint8_t canvas[SCREEN_W * SCREEN_H * 3];
 static uint8_t page_rgb[SCREEN_W * VIEW_H * 3];
 static bool has_page = false;
+
+static stbtt_fontinfo ttf;
+static bool font_ok = false;
 
 static char server_host[128] = "192.168.1.11";
 static int  server_port = 8090;
@@ -54,184 +68,139 @@ static bool dirty_frame = true;
 static int ptr_x = SCREEN_W / 2;
 static int ptr_y = SCREEN_H / 2;
 
-/* Tiny 5x7 uppercase/ASCII font helper (subset covering URLs & UI labels) */
-typedef struct { char c; uint8_t r[7]; } Glyph5x7;
-static const Glyph5x7 FONT[] = {
-    {' ',{0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
-    {'<',{0x02,0x04,0x08,0x10,0x08,0x04,0x02}},
-    {'>',{0x08,0x04,0x02,0x01,0x02,0x04,0x08}},
-    {'.',{0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
-    {',',{0x00,0x00,0x00,0x00,0x04,0x04,0x08}},
-    {':',{0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
-    {'/',{0x01,0x02,0x02,0x04,0x08,0x08,0x10}},
-    {'-',{0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
-    {'_',{0x00,0x00,0x00,0x00,0x00,0x00,0x1F}},
-    {'?',{0x0E,0x11,0x01,0x02,0x04,0x00,0x04}},
-    {'=',{0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
-    {'&',{0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}},
-    {'+',{0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
-    {'!',{0x04,0x04,0x04,0x04,0x04,0x00,0x04}},
-    {'(',{0x02,0x04,0x08,0x08,0x08,0x04,0x02}},
-    {')',{0x08,0x04,0x02,0x02,0x02,0x04,0x08}},
-    {'0',{0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}},
-    {'1',{0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}},
-    {'2',{0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}},
-    {'3',{0x1F,0x02,0x04,0x02,0x01,0x11,0x0E}},
-    {'4',{0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}},
-    {'5',{0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}},
-    {'6',{0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}},
-    {'7',{0x1F,0x01,0x02,0x04,0x08,0x08,0x08}},
-    {'8',{0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
-    {'9',{0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}},
-    {'A',{0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}},
-    {'B',{0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}},
-    {'C',{0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
-    {'D',{0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}},
-    {'E',{0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
-    {'F',{0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}},
-    {'G',{0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}},
-    {'H',{0x11,0x11,0x11,0x1F,0x11,0x11,0x11}},
-    {'I',{0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}},
-    {'J',{0x07,0x02,0x02,0x02,0x02,0x12,0x0C}},
-    {'K',{0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
-    {'L',{0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
-    {'M',{0x11,0x1B,0x15,0x15,0x11,0x11,0x11}},
-    {'N',{0x11,0x11,0x19,0x15,0x13,0x11,0x11}},
-    {'O',{0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
-    {'P',{0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}},
-    {'Q',{0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}},
-    {'R',{0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
-    {'S',{0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
-    {'T',{0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
-    {'U',{0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
-    {'V',{0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
-    {'W',{0x11,0x11,0x11,0x15,0x15,0x1B,0x11}},
-    {'X',{0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}},
-    {'Y',{0x11,0x11,0x0A,0x04,0x04,0x04,0x04}},
-    {'Z',{0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}},
-};
-
-static inline uint32_t rgb_to_ycbycr(uint8_t r1, uint8_t g1, uint8_t b1,
-                                     uint8_t r2, uint8_t g2, uint8_t b2) {
-    int y1 = (299 * r1 + 587 * g1 + 114 * b1) / 1000;
-    int y2 = (299 * r2 + 587 * g2 + 114 * b2) / 1000;
-    int r = (r1 + r2) >> 1;
-    int g = (g1 + g2) >> 1;
-    int b = (b1 + b2) >> 1;
-    int cb = ((-169 * r - 331 * g + 500 * b) / 1000) + 128;
-    int cr = ((500 * r - 419 * g - 81 * b) / 1000) + 128;
-    if (y1 < 16) y1 = 16; else if (y1 > 235) y1 = 235;
-    if (y2 < 16) y2 = 16; else if (y2 > 235) y2 = 235;
-    if (cb < 16) cb = 16; else if (cb > 240) cb = 240;
-    if (cr < 16) cr = 16; else if (cr > 240) cr = 240;
-    return ((uint32_t)y1 << 24) | ((uint32_t)cb << 16) | ((uint32_t)y2 << 8) | (uint32_t)cr;
-}
-
-static void put_rect(uint32_t *fb, int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+static void fill_rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > SCREEN_W) w = SCREEN_W - x;
     if (y + h > SCREEN_H) h = SCREEN_H - y;
     if (w <= 0 || h <= 0) return;
 
-    int x0 = x & ~1;
-    int x1 = (x + w + 1) & ~1;
-    uint32_t col = rgb_to_ycbycr(r, g, b, r, g, b);
     for (int py = y; py < y + h; py++) {
-        uint32_t *row = fb + py * (SCREEN_W / 2);
-        for (int px = x0; px < x1; px += 2) {
-            row[px / 2] = col;
+        uint8_t *p = canvas + (py * SCREEN_W + x) * 3;
+        for (int px = 0; px < w; px++) {
+            p[0] = r; p[1] = g; p[2] = b;
+            p += 3;
         }
     }
 }
 
-static const uint8_t *find_glyph(char ch) {
-    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
-    size_t n = sizeof(FONT) / sizeof(FONT[0]);
-    for (size_t i = 0; i < n; i++) {
-        if (FONT[i].c == ch) return FONT[i].r;
-    }
-    return FONT[0].r;
+static void stroke_rect(int x, int y, int w, int h, int t, uint8_t r, uint8_t g, uint8_t b) {
+    fill_rect(x, y, w, t, r, g, b);
+    fill_rect(x, y + h - t, w, t, r, g, b);
+    fill_rect(x, y, t, h, r, g, b);
+    fill_rect(x + w - t, y, t, h, r, g, b);
 }
 
-static void draw_text(uint32_t *fb, int x, int y, const char *s, uint8_t r, uint8_t g, uint8_t b, int scale) {
-    int cx = x;
-    while (*s && cx + 6 * scale < SCREEN_W) {
-        const uint8_t *gph = find_glyph(*s);
-        for (int row = 0; row < 7; row++) {
-            for (int col = 0; col < 5; col++) {
-                if (gph[row] & (1 << (4 - col))) {
-                    put_rect(fb, cx + col * scale, y + row * scale, scale, scale, r, g, b);
+static void draw_ttf(int x, int y, float px_h, const char *s, int max_w, uint8_t r, uint8_t g, uint8_t b) {
+    if (!font_ok || !s || !*s) return;
+    float scale = stbtt_ScaleForPixelHeight(&ttf, px_h);
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&ttf, &ascent, &descent, &line_gap);
+    int baseline = y + (int)(ascent * scale);
+    float cx = (float)x;
+
+    for (const char *p = s; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch < 32 || ch > 126) continue;
+
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&ttf, ch, &adv, &lsb);
+        if (max_w > 0 && cx + adv * scale > (float)(x + max_w)) break;
+
+        int x0, y0, x1, y1;
+        stbtt_GetCodepointBitmapBox(&ttf, ch, scale, scale, &x0, &y0, &x1, &y1);
+        int bw = x1 - x0;
+        int bh = y1 - y0;
+        if (bw > 0 && bh > 0 && bw < 128 && bh < 128) {
+            uint8_t bmp[128 * 128];
+            stbtt_MakeCodepointBitmap(&ttf, bmp, bw, bh, bw, scale, scale, ch);
+            for (int row = 0; row < bh; row++) {
+                int py = baseline + y0 + row;
+                if (py < 0 || py >= SCREEN_H) continue;
+                for (int col = 0; col < bw; col++) {
+                    int px = (int)cx + x0 + col;
+                    if (px < 0 || px >= SCREEN_W) continue;
+                    uint8_t a = bmp[row * bw + col];
+                    if (a == 0) continue;
+                    uint8_t *dst = canvas + (py * SCREEN_W + px) * 3;
+                    dst[0] = (uint8_t)((r * a + dst[0] * (255 - a)) / 255);
+                    dst[1] = (uint8_t)((g * a + dst[1] * (255 - a)) / 255);
+                    dst[2] = (uint8_t)((b * a + dst[2] * (255 - a)) / 255);
                 }
             }
         }
-        cx += 6 * scale;
-        s++;
+        cx += adv * scale;
     }
 }
 
-static void draw_cursor(uint32_t *fb, int x, int y) {
-    put_rect(fb, x - 1, y - 1, 10, 10, 0, 0, 0);
-    put_rect(fb, x, y, 8, 8, 255, 255, 255);
-    put_rect(fb, x + 2, y + 2, 4, 4, 59, 130, 246);
+static void draw_cursor(int x, int y) {
+    fill_rect(x - 1, y - 1, 12, 12, 0, 0, 0);
+    fill_rect(x, y, 10, 10, 255, 255, 255);
+    fill_rect(x + 2, y + 2, 6, 6, 59, 130, 246);
 }
 
 static void render_screen(void) {
-    uint32_t *fb = xfb[fb_idx];
+    /* Top toolbar */
+    fill_rect(0, 0, SCREEN_W, BAR_H, 24, 24, 32);
+    fill_rect(0, BAR_H - 1, SCREEN_W, 1, 60, 64, 78);
 
-    /* Top toolbar background */
-    put_rect(fb, 0, 0, SCREEN_W, BAR_H, 24, 24, 30);
-    put_rect(fb, 0, BAR_H - 1, SCREEN_W, 1, 60, 64, 78);
+    fill_rect(8,   7, 36, 30, 44, 48, 60);
+    draw_ttf(20, 10, 22.0f, "<", 24, 240, 240, 245);
 
-    /* Buttons: < [8..44], > [48..84], R [88..124], URL [130..582], H [588..632] */
-    put_rect(fb, 8,   7, 36, 30, 44, 48, 60);
-    draw_text(fb, 21, 15, "<", 240, 240, 245, 2);
+    fill_rect(48,  7, 36, 30, 44, 48, 60);
+    draw_ttf(60, 10, 22.0f, ">", 24, 240, 240, 245);
 
-    put_rect(fb, 48,  7, 36, 30, 44, 48, 60);
-    draw_text(fb, 61, 15, ">", 240, 240, 245, 2);
+    fill_rect(88,  7, 36, 30, 44, 48, 60);
+    draw_ttf(100, 11, 20.0f, "R", 24, 240, 240, 245);
 
-    put_rect(fb, 88,  7, 36, 30, 44, 48, 60);
-    draw_text(fb, 101, 15, "R", 240, 240, 245, 2);
-
-    /* URL bar */
     if (url_mode) {
-        put_rect(fb, 130, 7, 452, 30, 14, 20, 34);
-        put_rect(fb, 130, 7, 452, 2, 59, 130, 246);
-        put_rect(fb, 130, 35, 452, 2, 59, 130, 246);
-        draw_text(fb, 138, 17, input_buf, 255, 255, 255, 1);
+        fill_rect(130, 7, 452, 30, 14, 20, 34);
+        stroke_rect(130, 7, 452, 30, 2, 59, 130, 246);
+        draw_ttf(140, 13, 17.0f, input_buf, 434, 255, 255, 255);
     } else {
-        put_rect(fb, 130, 7, 452, 30, 36, 38, 48);
-        draw_text(fb, 138, 17, current_url, 210, 218, 230, 1);
+        fill_rect(130, 7, 452, 30, 36, 38, 48);
+        draw_ttf(140, 13, 17.0f, current_url, 434, 210, 218, 230);
     }
 
-    put_rect(fb, 588, 7, 44, 30, 59, 130, 246);
-    draw_text(fb, 604, 15, "H", 255, 255, 255, 2);
+    fill_rect(588, 7, 44, 30, 59, 130, 246);
+    draw_ttf(603, 11, 20.0f, "H", 28, 255, 255, 255);
 
-    /* Web viewport */
     if (has_page) {
-        for (int y = 0; y < VIEW_H; y++) {
-            uint32_t *dst = fb + (BAR_H + y) * (SCREEN_W / 2);
-            const uint8_t *src = page_rgb + y * SCREEN_W * 3;
-            for (int x = 0; x < SCREEN_W; x += 2) {
-                dst[x / 2] = rgb_to_ycbycr(
-                    src[0], src[1], src[2],
-                    src[3], src[4], src[5]
-                );
-                src += 6;
-            }
-        }
+        memcpy(canvas + BAR_H * SCREEN_W * 3, page_rgb, SCREEN_W * VIEW_H * 3);
     } else {
-        put_rect(fb, 0, BAR_H, SCREEN_W, VIEW_H, 16, 18, 24);
-        draw_text(fb, 40, 120, "WIIBROWSER27", 59, 130, 246, 3);
-        draw_text(fb, 40, 170, status_msg, 220, 225, 235, 2);
+        fill_rect(0, BAR_H, SCREEN_W, VIEW_H, 16, 18, 24);
+        draw_ttf(44, 110, 38.0f, "WiiBrowser27", 520, 59, 130, 246);
+        draw_ttf(46, 152, 16.0f, "v0.2.0  -  TrueType Edition", 400, 148, 163, 184);
+        draw_ttf(46, 196, 22.0f, status_msg, 520, 241, 245, 249);
         char sline[160];
-        snprintf(sline, sizeof(sline), "SERVER: %s:%d", server_host, server_port);
-        draw_text(fb, 40, 220, sline, 150, 160, 180, 1);
-        draw_text(fb, 40, 250, "EDIT SD:/APPS/WIIBROWSER27/SERVER.CFG TO CHANGE", 130, 140, 160, 1);
-        draw_text(fb, 40, 280, "PRESS [+] FOR URL / SEARCH, [A] TO CLICK, [HOME] TO EXIT", 130, 140, 160, 1);
+        snprintf(sline, sizeof(sline), "Server: %s:%d", server_host, server_port);
+        draw_ttf(46, 240, 17.0f, sline, 520, 150, 160, 180);
+        draw_ttf(46, 276, 16.0f, "Edit sd:/apps/wiibrowser27/server.cfg to change.", 520, 130, 140, 160);
+        draw_ttf(46, 308, 16.0f, "Press [+] for URL/Search, [A] to click, [HOME] to exit.", 520, 130, 140, 160);
     }
 
-    draw_cursor(fb, ptr_x, ptr_y);
+    draw_cursor(ptr_x, ptr_y);
+
+    uint32_t *fb = xfb[fb_idx];
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint32_t *dst = fb + y * (SCREEN_W / 2);
+        const uint8_t *src = canvas + y * SCREEN_W * 3;
+        for (int x = 0; x < SCREEN_W; x += 2) {
+            int r1 = src[0], g1 = src[1], b1 = src[2];
+            int r2 = src[3], g2 = src[4], b2 = src[5];
+            int y1 = (299 * r1 + 587 * g1 + 114 * b1) / 1000;
+            int y2 = (299 * r2 + 587 * g2 + 114 * b2) / 1000;
+            int r = (r1 + r2) >> 1, g = (g1 + g2) >> 1, b = (b1 + b2) >> 1;
+            int cb = ((-169 * r - 331 * g + 500 * b) / 1000) + 128;
+            int cr = ((500 * r - 419 * g - 81 * b) / 1000) + 128;
+            if (y1 < 16) y1 = 16; else if (y1 > 235) y1 = 235;
+            if (y2 < 16) y2 = 16; else if (y2 > 235) y2 = 235;
+            if (cb < 16) cb = 16; else if (cb > 240) cb = 240;
+            if (cr < 16) cr = 16; else if (cr > 240) cr = 240;
+            dst[x / 2] = ((uint32_t)y1 << 24) | ((uint32_t)cb << 16) | ((uint32_t)y2 << 8) | (uint32_t)cr;
+            src += 6;
+        }
+    }
 
     VIDEO_SetNextFramebuffer(fb);
     VIDEO_Flush();
@@ -266,6 +235,7 @@ static void load_server_cfg(void) {
                 server_port = 80;
             }
             strncpy(server_host, p, sizeof(server_host) - 1);
+            server_host[sizeof(server_host) - 1] = '\0';
             fclose(f);
             return;
         }
@@ -295,22 +265,27 @@ static bool http_fetch_frame(const char *path) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)server_port);
 
-    struct hostent *he = net_gethostbyname(server_host);
-    if (!he || !he->h_addr_list || !he->h_addr_list[0]) {
-        snprintf(status_msg, sizeof(status_msg), "DNS FAILED: %s", server_host);
-        return false;
+    uint32_t ip = inet_addr(server_host);
+    if (ip != INADDR_NONE) {
+        addr.sin_addr.s_addr = ip;
+    } else {
+        struct hostent *he = net_gethostbyname(server_host);
+        if (!he || !he->h_addr_list || !he->h_addr_list[0]) {
+            snprintf(status_msg, sizeof(status_msg), "DNS failed: %.70s", server_host);
+            return false;
+        }
+        memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
     }
-    memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
 
     int sock = net_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if (sock < 0) {
-        snprintf(status_msg, sizeof(status_msg), "SOCKET ERROR %d", sock);
+        snprintf(status_msg, sizeof(status_msg), "Socket error %d", sock);
         return false;
     }
 
     if (net_connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         net_close(sock);
-        snprintf(status_msg, sizeof(status_msg), "CONNECT FAILED");
+        strcpy(status_msg, "Connect failed");
         return false;
     }
 
@@ -323,7 +298,7 @@ static bool http_fetch_frame(const char *path) {
     uint8_t *buf = (uint8_t *)malloc(MAX_JPEG);
     if (!buf) {
         net_close(sock);
-        snprintf(status_msg, sizeof(status_msg), "OUT OF MEMORY");
+        strcpy(status_msg, "Out of memory");
         return false;
     }
 
@@ -339,11 +314,10 @@ static bool http_fetch_frame(const char *path) {
     char *hdr_end = strstr((char *)buf, "\r\n\r\n");
     if (!hdr_end) {
         free(buf);
-        snprintf(status_msg, sizeof(status_msg), "BAD HTTP REPLY");
+        strcpy(status_msg, "Bad HTTP reply");
         return false;
     }
 
-    /* Extract optional X-WiiBrowser-URL header */
     *hdr_end = '\0';
     char *uh = strstr((char *)buf, "X-WiiBrowser-URL: ");
     if (uh) {
@@ -357,7 +331,7 @@ static bool http_fetch_frame(const char *path) {
     int body_len = total - (int)(body - buf);
     if (body_len < 100) {
         free(buf);
-        snprintf(status_msg, sizeof(status_msg), "EMPTY FRAME");
+        strcpy(status_msg, "Empty frame");
         return false;
     }
 
@@ -365,11 +339,10 @@ static bool http_fetch_frame(const char *path) {
     unsigned char *pix = stbi_load_from_memory(body, body_len, &w, &h, &comp, 3);
     free(buf);
     if (!pix) {
-        snprintf(status_msg, sizeof(status_msg), "JPEG DECODE ERROR");
+        strcpy(status_msg, "JPEG decode error");
         return false;
     }
 
-    /* Copy / crop to 640x436 RGB24 */
     int cw = (w < SCREEN_W) ? w : SCREEN_W;
     int ch = (h < VIEW_H) ? h : VIEW_H;
     memset(page_rgb, 16, sizeof(page_rgb));
@@ -426,15 +399,19 @@ int main(int argc, char **argv) {
     VIDEO_Flush();
     VIDEO_WaitVSync();
 
+    if ((size_t)(font_ttf_end - font_ttf) > 0 && stbtt_InitFont(&ttf, font_ttf, 0)) {
+        font_ok = true;
+    }
+
     load_server_cfg();
     render_screen();
 
     if (if_config(NULL, NULL, NULL, true, 15) >= 0) {
-        strcpy(status_msg, "LOADING HOME...");
+        strcpy(status_msg, "Loading home page...");
         render_screen();
         http_fetch_frame("/frame");
     } else {
-        strcpy(status_msg, "WIFI INIT FAILED");
+        strcpy(status_msg, "Wi-Fi init failed");
     }
 
     for (;;) {
@@ -479,7 +456,6 @@ int main(int argc, char **argv) {
             http_fetch_frame("/scroll?dy=220");
         }
 
-        /* USB Keyboard input */
         keyboard_event ke;
         while (KEYBOARD_GetEvent(&ke) > 0) {
             if (ke.type != KEYBOARD_PRESSED) continue;

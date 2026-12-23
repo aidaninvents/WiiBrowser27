@@ -17,10 +17,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch stb_image.h (single-header JPEG decoder)
+      - name: Fetch stb_image.h and stb_truetype.h
         run: |
           curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o source/stb_image.h
-          ls -lh source/stb_image.h
+          curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_truetype.h -o source/stb_truetype.h
+          ls -lh source/stb_*.h data/font.ttf
 
       - name: Compile boot.dol
         run: |

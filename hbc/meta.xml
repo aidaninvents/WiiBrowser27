@@ -2,7 +2,7 @@
 <app version="1">
   <name>WiiBrowser27</name>
   <coder>aidaninvents</coder>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <release_date>20261222000000</release_date>
   <short_description>Modern web browser for Wii via proxy</short_description>
   <long_description>Proxy-rendered modern web browser for Nintendo Wii. Supports Wii Remote IR pointer clicking, D-Pad scrolling, USB keyboard typing, and Back/Forward/Reload controls.</long_description>
