@@ -211,6 +211,7 @@ static void render_screen(void) {
 
     if (has_page) {
         memcpy(canvas + BAR_H * SCREEN_W * 3, page_rgb, SCREEN_W * VIEW_H * 3);
+        stroke_rect(0, BAR_H, SCREEN_W, VIEW_H, 2, 0, 174, 239);
     } else {
         /* Clean Wii Menu light gradient backdrop with outlined info cards */
         fill_vgrad(0, BAR_H, SCREEN_W, VIEW_H, 240, 244, 249, 214, 224, 236);
@@ -218,7 +219,7 @@ static void render_screen(void) {
         stroke_rect(64, 98, 512, 280, 3, 0, 174, 239);
 
         draw_ttf(106, 124, 36.0f, "WiiBrowser27", 440, 0, 162, 228);
-        draw_ttf(108, 168, 15.0f, "v0.2.3  -  Wii Internet Channel Style", 420, 100, 116, 139);
+        draw_ttf(108, 168, 15.0f, "v0.2.4  -  Wii Internet Channel Style", 420, 100, 116, 139);
 
         /* Outlined status box */
         fill_rect(104, 204, 432, 44, 248, 250, 252);
@@ -520,6 +521,10 @@ int main(int argc, char **argv) {
             dirty_frame = true;
         }
 
+        if (wdown & WPAD_BUTTON_2) {
+            /* Grab fresh screenshot for dynamic overlays/dialogs without reloading the page */
+            http_fetch_frame("/frame");
+        }
         if (wdown & WPAD_BUTTON_A || gdown & PAD_BUTTON_A) {
             handle_click(ptr_x, ptr_y);
         }

@@ -139,10 +139,10 @@ def home_page():
     h1 { margin:0 0 6px 0; font-size:34px; color:#38bdf8; }
     p { margin:0 0 22px 0; font-size:14px; color:#94a3b8; }
     form { display:flex; gap:8px; width:520px; margin-bottom:26px; }
-    input { flex:1; padding:12px 14px; border-radius:10px; border:1px solid #334155; background:#1e293b; color:#fff; font-size:15px; }
-    button { padding:12px 20px; border-radius:10px; border:0; background:#0284c7; color:#fff; font-weight:700; font-size:15px; cursor:pointer; }
+    input { flex:1; padding:12px 14px; border-radius:10px; border:2px solid #38bdf8; background:#1e293b; color:#fff; font-size:15px; outline:none; }
+    button { padding:12px 20px; border-radius:10px; border:2px solid #7dd3fc; background:#0284c7; color:#fff; font-weight:700; font-size:15px; cursor:pointer; }
     .links { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; width:560px; }
-    a { text-decoration:none; padding:10px 14px; border-radius:10px; background:#1e293b; border:1px solid #334155; color:#e2e8f0; font-size:13px; font-weight:600; }
+    a { text-decoration:none; padding:10px 14px; border-radius:10px; background:#1e293b; border:2px solid #64748b; color:#e2e8f0; font-size:13px; font-weight:600; }
   </style>
 </head>
 <body>
@@ -231,7 +231,7 @@ def click():
             p.wait_for_load_state("domcontentloaded", timeout=2500)
         except Exception:
             pass
-        time.sleep(0.2)
+        time.sleep(0.55)
         return capture_jpeg(p, q), p.url
 
     data, url = worker.call(_do)
